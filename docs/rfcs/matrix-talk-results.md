@@ -54,20 +54,29 @@ and an action is scoped to the exact committed revision and selected host.
 
 ### Capture and replay Gemini samples
 
-Use a Gemini API key from a project marked Free in Google AI Studio and supply it through the
-process environment as `GEMINI_API_KEY`. Run from the repository root. The destination must be new.
+Use Node 24 or later and a Gemini API key from a project marked Free in Google AI Studio. Set
+`GEMINI_API_KEY` in the environment or save `GEMINI_API_KEY=...` in the owner-only file
+`~/.config/mote/gemini.env`. Run from the repository root. Use a new output directory per run.
 
 ```sh
-node matrix/tools/capture-gemini-fixtures.mjs --free-tier-confirmed /private/tmp/mote-gemini-matrix
-MOTE_MATRIX_REPLAY_FIXTURE=/private/tmp/mote-gemini-matrix/matrix-result-gemini.json \
+node matrix/tools/capture-gemini-fixtures.mjs --cache --free-tier-confirmed /private/tmp/mote-gemini-sample-01
+node matrix/tools/capture-gemini-fixtures.mjs --cache /private/tmp/mote-gemini-replay
+MOTE_MATRIX_REPLAY_FIXTURE=/private/tmp/mote-gemini-replay/matrix-result-gemini.json \
   cargo test -p moted --bin moted fixture_results_follow_the_production_inference_and_commit_path
 ```
 
-Capture samples three synthetic decisions. It leaves the intentionally invalid case authored and
-uses the supplied fixture data only. Review the metadata-only `model-calls.jsonl` for the model,
-per-request status, token counts and timing. A refused or incomplete capture leaves only its
-ledger. The replay test uses the production parser and daemon with a scripted loopback model
-server. It can run without a Gemini key and does not run inference.
+Run the first command with a new output directory until all three requests have five accepted
+responses. By default the tool calls Gemini and keeps the newest five valid responses for each
+exact request. With `--cache`, a request with five samples picks one of them at random. Requests
+with fewer than five still need `--free-tier-confirmed` and a key. Once the history is full, the
+second command replays without reading the key or calling Gemini. Changing the request body,
+model, or expected decision starts a separate history. Pass `--history-dir` to use an alternate
+owner-only cache directory. The default is `~/.cache/mote/gemini-fixtures`.
+
+The intentionally invalid response stays authored. `model-calls.jsonl` records status, token
+counts and timing for live calls and `replayed` for cache hits. The cache holds request digests
+and validated decisions. Earlier valid samples in a partial batch count toward the next run.
+The daemon replay test uses the production parser and a scripted loopback server.
 
 ### Public page fixtures
 

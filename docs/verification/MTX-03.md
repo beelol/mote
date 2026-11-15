@@ -16,18 +16,23 @@ from <https://blog.rust-lang.org/2025/08/07/Rust-1.89.0/>. WCAG details came fro
 
 ## Gemini capture and replay
 
-`node --test matrix/tools/capture-gemini-fixtures.test.mjs` passed three tests on Node 24.20.0.
-The scripted transport exercised three synthetic decisions, free-tier confirmation, missing
-credentials, quota refusal, unexpected markup and duplicate decision keys. The capture command
-also refused before making a request when the configured key was unavailable.
+`node --test matrix/tools/capture-gemini-fixtures.test.mjs` passed five tests on Node 24.20.0.
+They cover free-tier confirmation, missing credentials, quota refusal, unexpected markup,
+duplicate decisions, selection from the newest five per request, and resumed capture after a
+partial failure. Replay completed with credential reading and network dispatch disabled.
 
 The checked-in request set covers pull requests, flight options, prose and invalid output.
 `cargo test --workspace --locked --offline` passed the daemon's scripted
 `fixture_results_follow_the_production_inference_and_commit_path` test with Homebrew Rust and
 Cargo 1.99.1. The fixture verified the actual production compiler and commit path and confirmed
-that invalid output preserves the current surface. Hermes's configured key was absent in its
-accessible environment. No model was called and no credential was copied, printed or transmitted.
-A real Gemini capture remains open.
+that invalid output preserves the current surface.
+
+On 2026-11-15, five runs of `node matrix/tools/capture-gemini-fixtures.mjs --cache
+--free-tier-confirmed NEW_DIRECTORY` sent 15 synthetic requests to the dedicated Mote Free-tier
+project on Gemini 3.5 Flash-Lite. The history held five validated decisions for each request.
+The replay command with `--cache` alone reported `replayed` for all three cases. The production
+daemon test passed with `MOTE_MATRIX_REPLAY_FIXTURE` pointing at that generated manifest. The
+API key remained in the private environment file and was never printed or stored in a fixture.
 
 The paired iPad inference Simulator test passed with a scripted 14-request sequence. It recorded
 14 ledger rows and context packs, and refused three authenticated interactions with an invalid
