@@ -43,14 +43,14 @@ pub fn style(dark: bool) -> egui::Style {
     v.extreme_bg_color = surface;
     v.faint_bg_color = surface;
     v.code_bg_color = surface;
-    v.window_stroke = egui::Stroke::new(1.0, line);
+    v.window_stroke = egui::Stroke::new(1.0_f32, line);
     v.window_corner_radius = egui::CornerRadius::ZERO;
     v.menu_corner_radius = egui::CornerRadius::ZERO;
     v.window_shadow = egui::epaint::Shadow::NONE;
     v.popup_shadow = egui::epaint::Shadow::NONE;
     v.selection.bg_fill = accent.lerp_to_gamma(surface, 0.25);
-    v.selection.stroke = egui::Stroke::new(1.0, accent);
-    v.text_cursor.stroke = egui::Stroke::new(1.0, accent);
+    v.selection.stroke = egui::Stroke::new(1.0_f32, accent);
+    v.text_cursor.stroke = egui::Stroke::new(1.0_f32, accent);
     v.hyperlink_color = accent;
     v.warn_fg_color = rgb(217, 164, 65);
     v.error_fg_color = accent;
@@ -63,8 +63,8 @@ pub fn style(dark: bool) -> egui::Style {
     ] {
         widget.bg_fill = surface;
         widget.weak_bg_fill = surface;
-        widget.bg_stroke = egui::Stroke::new(1.0, line);
-        widget.fg_stroke = egui::Stroke::new(1.0, text);
+        widget.bg_stroke = egui::Stroke::new(1.0_f32, line);
+        widget.fg_stroke = egui::Stroke::new(1.0_f32, text);
         widget.corner_radius = egui::CornerRadius::ZERO;
         widget.expansion = 0.0;
     }

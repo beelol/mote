@@ -894,6 +894,18 @@ fn row_wrap_alignment_and_distribution_follow_contract() {
 }
 
 #[test]
+fn button_outline_has_vertical_space_inside_its_touch_target() {
+    for size in SIZES {
+        let h = Harness::new(size, screen(vec![button("Open", false, false)]));
+        let (obs, _, output) = h.frame(vec![]);
+        let hit = find(&obs, "button").rect;
+        assert_eq!(hit.height(), 48.0);
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect)
+            if rect.rect == hit.shrink2(egui::vec2(0.0, 2.0)) && rect.stroke.width == 1.0)));
+    }
+}
+
+#[test]
 fn slider_has_range_semantics_36_visual_and_48_hit_region() {
     for size in SIZES {
         let h = Harness::new(size, screen(vec![slider(4.0)]));

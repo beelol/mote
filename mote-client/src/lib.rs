@@ -15,6 +15,7 @@ mod stream;
 mod surface;
 mod surface_v1;
 mod theme;
+mod voice;
 
 pub use app::observation::*;
 #[cfg(test)]

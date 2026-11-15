@@ -128,13 +128,8 @@ impl MoteApp {
         if let Some(live) = &mut self.live {
             live.drain();
         }
-        if self.live.is_some() {
-            self.draw_live_voice(ctx, safe_area, system_reduced);
-        }
         if let Some(live) = &mut self.live {
-            let mut content_safe_area = safe_area;
-            content_safe_area.top = 0;
-            if live.draw(ctx, content_safe_area, &mut self.composer) {
+            if live.draw(ctx, safe_area, &mut self.composer) {
                 self.first_run = Some(crate::first_run::FirstRun::additional(ctx));
             }
             return;
@@ -253,45 +248,6 @@ impl MoteApp {
                 ctx.request_repaint();
             }
         });
-    }
-
-    fn draw_live_voice(
-        &mut self,
-        ctx: &egui::Context,
-        safe_area: egui::Margin,
-        system_reduced: bool,
-    ) {
-        let voice = self
-            .live
-            .as_ref()
-            .map(crate::live::LiveRuntime::selected_voice)
-            .unwrap_or_default();
-        let mut frame = egui::Frame::side_top_panel(&ctx.style());
-        frame.inner_margin.top = frame.inner_margin.top.saturating_add(safe_area.top);
-        frame.inner_margin.left = frame.inner_margin.left.saturating_add(safe_area.left);
-        frame.inner_margin.right = frame.inner_margin.right.saturating_add(safe_area.right);
-        egui::TopBottomPanel::top("live-voice")
-            .frame(frame)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let action = VoiceAvatar {
-                        state: voice.state,
-                        elapsed_seconds: ctx.input(|input| input.time),
-                        reduced_motion: self.reduced_motion || system_reduced,
-                    }
-                    .draw_compact(ui);
-                    ui.label(&voice.notice);
-                    if let Some(action) = action {
-                        if let Some(live) = self.live.as_mut() {
-                            live.voice_action(action);
-                        }
-                        ctx.request_repaint();
-                    }
-                });
-            });
-        if voice.state.is_animated() && !self.reduced_motion && !system_reduced {
-            ctx.request_repaint();
-        }
     }
 
     fn draw_voice_gallery(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, system_reduced: bool) {
@@ -451,6 +407,79 @@ mod tests {
                 "Voice is off. Typed chat remains available."
             );
         }
+    }
+
+    #[test]
+    fn live_result_takes_the_stage_and_talk_preserves_the_draft() {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1210.0, 834.0);
+        let (mut app, outgoing, _, host) = live_app_with_voice("Fixture Mac");
+        app.composer = "Keep this draft".into();
+        frame(&mut app, &ctx, size, vec![]);
+
+        let commit = |app: &mut MoteApp, seq, tree| {
+            app.live
+                .as_mut()
+                .unwrap()
+                .directory
+                .apply_event(
+                    &host,
+                    &host,
+                    mote_protocol::Event {
+                        seq,
+                        ts: 0,
+                        scope_id: "main".into(),
+                        kind: "ui.surface".into(),
+                        payload: serde_json::json!({"surface_id":"matrix", "surface":tree}),
+                    },
+                )
+                .unwrap();
+        };
+        commit(
+            &mut app,
+            1,
+            serde_json::json!({"type":"text", "value":"Retained result"}),
+        );
+        commit(&mut app, 2, serde_json::json!({"type":"unknown"}));
+        let position = |output: &egui::FullOutput, text: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(shape) if shape.galley.text() == text => {
+                    Some(shape.pos + shape.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+        };
+        let click = |app: &mut MoteApp, center| {
+            frame(
+                app,
+                &ctx,
+                size,
+                vec![
+                    egui::Event::PointerMoved(center),
+                    egui::Event::PointerButton {
+                        pos: center,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Default::default(),
+                    },
+                    egui::Event::PointerButton {
+                        pos: center,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Default::default(),
+                    },
+                ],
+            )
+        };
+        let results = frame(&mut app, &ctx, size, vec![]);
+        assert!(position(&results, "Retained result").is_some());
+        let talk = click(&mut app, position(&results, "Talk").unwrap());
+        assert!(position(&talk, "Start voice").is_some());
+        assert_eq!(app.composer, "Keep this draft");
+        assert!(outgoing.try_recv().is_err());
+        let retained = click(&mut app, position(&talk, "Results").unwrap());
+        assert!(position(&retained, "Retained result").is_some());
+        assert_eq!(app.composer, "Keep this draft");
     }
 
     #[test]

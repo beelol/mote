@@ -4,6 +4,7 @@ use crate::pipeline::PipelineSnapshot;
 use crate::state::{ChatState, LocalMessageId};
 use crate::stream::StreamUpdate;
 use eframe::egui;
+use mote_client_core::talk_stage::{self, TalkStage};
 use mote_eventlog::Event;
 #[cfg(any(test, feature = "test-observation"))]
 use mote_ui::Node;
@@ -156,6 +157,7 @@ fn apply_next_event(
 
 #[derive(PartialEq)]
 enum Screen {
+    Stage,
     Chat,
     Pipeline,
 }
@@ -210,6 +212,8 @@ pub struct MoteApp {
     clock: crate::display_latency::SharedClock,
     display_latency: crate::display_latency::DisplayLatency,
     latency_report_path: Option<PathBuf>,
+    talk_stage: talk_stage::Selection,
+    voice: crate::voice::VoiceRuntime,
 }
 
 impl MoteApp {
@@ -236,12 +240,17 @@ impl MoteApp {
         let (ui_event_results, ui_event_rx) = mpsc::channel();
         spawn_ui_event_worker(host.clone(), ui_event_requests, ui_event_results);
         let live_mode = fixture.is_none() && chat_state_fixture.is_none();
+        let voice = if live_mode {
+            crate::voice::VoiceRuntime::start(host.clone(), cc.egui_ctx.clone())
+        } else {
+            crate::voice::VoiceRuntime::default()
+        };
         Self {
             host,
             rx,
             chat: chat_state_fixture.map_or_else(ChatState::default, ChatState::fixture),
             input: String::new(),
-            screen: Screen::Chat,
+            screen: Screen::Stage,
             stage: 0,
             tab: 0,
             config_edits: std::collections::HashMap::new(),
@@ -271,6 +280,8 @@ impl MoteApp {
             clock,
             display_latency: Default::default(),
             latency_report_path: std::env::var_os("MOTE_UI_LATENCY_REPORT").map(PathBuf::from),
+            talk_stage: talk_stage::Selection::default(),
+            voice,
         }
     }
 
@@ -881,6 +892,77 @@ impl MoteApp {
 }
 
 impl MoteApp {
+    fn latest_result(&self) -> Option<&mote_client_core::state::Message> {
+        self.chat
+            .messages
+            .iter()
+            .find(|message| message.surface_seq.is_some() && message.surface.is_some())
+    }
+
+    fn stage_view(&mut self, ui: &mut egui::Ui) -> Vec<u64> {
+        let namespace = egui::Id::new("native-talk-results");
+        let prose = self
+            .chat
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == "assistant" && message.surface.is_none())
+            .map_or("", |message| message.text.as_str());
+        if let Some(result) = self.latest_result().filter(|_| self.talk_stage.results()) {
+            let Some(surface) = &result.surface else {
+                return Vec::new();
+            };
+            if self.chat.latest_prose_seq() > result.surface_seq {
+                talk_stage::prose(ui, "reply", prose);
+            }
+            let mut events = Vec::new();
+            ui.push_id(("matrix-stage", self.chat.matrix_epoch), |ui| {
+                if let Some(matrix) = surface.matrix_v1() {
+                    let mut changes = Vec::new();
+                    mote_client_core::surface_v1::draw_with_transition_namespace(
+                        ui,
+                        matrix,
+                        &mut changes,
+                        namespace,
+                    );
+                    events.extend(changes.into_iter().map(|event| event.into_rpc(ui, matrix)));
+                } else {
+                    mote_client_core::surface_v1::discard(ui);
+                    mote_client_core::surface::draw_with_transition_namespace(
+                        ui,
+                        surface.display_v0(),
+                        &mut events,
+                        namespace,
+                    );
+                }
+            });
+            for mut event in events {
+                event.set_surface_seq(result.surface_seq);
+                self.send_ui_event(event);
+            }
+            return result.render_revision.into_iter().collect();
+        }
+
+        let status = &self.voice.status;
+        let line = if status.state == mote_client_core::voice_avatar::VoiceState::Off {
+            prose
+        } else {
+            talk_stage::prose(ui, "reply", prose);
+            &status.notice
+        };
+        if let Some(action) = (TalkStage {
+            voice: status.state,
+            line,
+            audio_source: None,
+            transition_namespace: namespace,
+        })
+        .draw(ui)
+        {
+            self.voice.action(action);
+        }
+        Vec::new()
+    }
+
     fn draw_shell(&mut self, ctx: &egui::Context) -> Vec<u64> {
         if let Some(state) = self.chat_state_fixture {
             return egui::CentralPanel::default()
@@ -916,6 +998,8 @@ impl MoteApp {
             return Vec::new();
         }
 
+        self.talk_stage
+            .observe(self.latest_result().and_then(|message| message.surface_seq));
         egui::TopBottomPanel::top("top")
             .frame(
                 egui::Frame::new()
@@ -924,6 +1008,9 @@ impl MoteApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    if self.screen == Screen::Stage {
+                        ui.heading("Mote");
+                    }
                     if crate::theme::selectable_label(ui, self.screen == Screen::Chat, "Chat")
                         .clicked()
                     {
@@ -939,8 +1026,66 @@ impl MoteApp {
                         self.screen = Screen::Pipeline;
                         self.request_pipeline_snapshot();
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.screen == Screen::Stage {
+                            self.talk_stage.tabs(ui);
+                        } else if crate::theme::selectable_label(ui, false, "Talk / Results").clicked() {
+                            self.screen = Screen::Stage;
+                        }
+                        if (self.screen != Screen::Stage || self.talk_stage.results())
+                            && talk_stage::stop_control(ui, self.voice.status.state)
+                        {
+                            self.voice
+                                .action(mote_client_core::voice_avatar::VoiceAction::Stop);
+                        }
+                    });
                 });
+                if self.screen == Screen::Stage {
+                    talk_stage::stage_rule(ui);
+                }
             });
+
+        if self.screen == Screen::Stage {
+            egui::TopBottomPanel::bottom("talk-composer")
+                .frame(
+                    egui::Frame::new()
+                        .fill(ctx.style().visuals.panel_fill)
+                        .inner_margin(16),
+                )
+                .show(ctx, |ui| {
+                    talk_stage::stage_rule(ui);
+                    ui.horizontal(|ui| {
+                        let field = mote_client_core::native_text::singleline(
+                            ui,
+                            egui::Id::new("talk-message"),
+                            &mut self.input,
+                            egui::vec2((ui.available_width() - 72.0).max(48.0), 48.0),
+                            "Type a message",
+                            false,
+                        );
+                        let send = ui.add_sized(
+                            [64.0, 48.0],
+                            egui::Button::new(
+                                egui::RichText::new("Send")
+                                    .color(ui.visuals().selection.stroke.color),
+                            )
+                            .frame(false),
+                        );
+                        if send.clicked()
+                            || (field.lost_focus()
+                                && ui.input(|input| input.key_pressed(egui::Key::Enter)))
+                        {
+                            self.send_turn();
+                        }
+                    });
+                    if !self.status_line.is_empty() {
+                        ui.colored_label(ui.visuals().error_fg_color, &self.status_line);
+                    }
+                    if let Some(issue) = &self.cursor_issue {
+                        ui.colored_label(ui.visuals().error_fg_color, issue);
+                    }
+                });
+        }
 
         egui::CentralPanel::default()
             .frame(
@@ -949,6 +1094,7 @@ impl MoteApp {
                     .inner_margin(16),
             )
             .show(ctx, |ui| match self.screen {
+                Screen::Stage => self.stage_view(ui),
                 Screen::Chat => self.chat_view(ui),
                 Screen::Pipeline => {
                     self.pipeline_view(ui);
@@ -969,6 +1115,8 @@ impl MoteApp {
 impl eframe::App for MoteApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events();
+        self.voice.refresh();
+        mote_client_core::transition::set_reduced_motion(ctx, crate::voice::reduced_motion());
         self.drain_ui_event_results(ctx);
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         self.draw_frame(ctx);
@@ -1064,6 +1212,8 @@ mod tests {
                 clock,
                 display_latency: Default::default(),
                 latency_report_path: None,
+                talk_stage: talk_stage::Selection::default(),
+                voice: crate::voice::VoiceRuntime::default(),
             },
             tx,
         )

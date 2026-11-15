@@ -1,0 +1,41 @@
+[
+  {
+    "name": "latest-pull-requests",
+    "request": "Show me the latest pull requests that need attention.",
+    "prose": "Two sample pull requests need attention.",
+    "rows": ["#42 Add voice controls · Needs review", "#39 Improve reconnect · Checks failed"],
+    "decisions": [
+      {"kind": "matrix", "source": "screen { text \"Latest pull requests\" list from host.items { item { text .label } } }"}
+    ],
+    "heading": "Latest pull requests"
+  },
+  {
+    "name": "flight-options",
+    "request": "Compare nonstop flights from San Francisco to New York.",
+    "prose": "Here are two sample nonstop options.",
+    "rows": ["SFO to JFK · 08:10 to 16:40 · Nonstop · $318", "SFO to EWR · 11:25 to 19:55 · Nonstop · $347"],
+    "decisions": [
+      {"kind": "matrix", "source": "screen { text \"Nonstop flights\" list from host.items { item { text .label } } }"}
+    ],
+    "heading": "Nonstop flights"
+  },
+  {
+    "name": "plain-answer",
+    "request": "What does nonstop mean?",
+    "prose": "A nonstop flight reaches its destination without an intermediate stop.",
+    "rows": [],
+    "decisions": [{"kind": "none"}],
+    "heading": null
+  },
+  {
+    "name": "invalid-result",
+    "request": "Show those flights again.",
+    "prose": "The earlier options are still available in this example.",
+    "rows": [],
+    "decisions": [
+      {"kind": "matrix", "source": "screen { list from flights.unknown { item { text .label } } }"},
+      {"kind": "matrix", "source": "screen { button \"Open\" -> unavailable_action }"}
+    ],
+    "heading": null
+  }
+]

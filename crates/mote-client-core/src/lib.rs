@@ -11,6 +11,7 @@ pub mod observation;
 pub mod state;
 pub mod surface;
 pub mod surface_v1;
+pub mod talk_stage;
 pub mod theme;
 pub mod transition;
 pub mod voice_avatar;

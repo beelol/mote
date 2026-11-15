@@ -262,11 +262,28 @@ dialog "Delete 3 invoices" {
 `Dismiss` is a built in action the runtime handles. `DeleteInvoices` is a model action with a derived
 contract accepting the host's list of invoices pending deletion.
 
+## Replayable public-page results
+
+The [Rust release summary](examples/page-summary-list.matrix) binds a title, rows and source URL
+from a [page snapshot](examples/public-page-snapshots.json). Matrix lowers it to a
+[validated list tree](examples/page-summary-list.v0.json). The
+[WCAG comparison](examples/page-comparison-table.matrix) binds the same record shape and lowers
+it to a [table tree](examples/page-comparison-table.v0.json).
+
+Run either preview in the Mac client with no daemon or model.
+
+- `cargo run -p mote-client -- --fixture matrix/examples/page-summary-list.v0.json`
+- `cargo run -p mote-client -- --fixture matrix/examples/page-comparison-table.v0.json`
+
+`cargo test -p matrix-lang --test public_page_results` verifies both transformations and confirms
+that page text stays in text nodes in the resulting tree.
+
 ## Measurement and rejection coverage
 
 [measurement.md](measurement.md) records source bytes and approved local tokenizer counts.
 It distinguishes exact v0 equivalents from unsupported design cases.
-There is no Matrix parser yet, so the snippets are grammar fixtures rather than execution evidence.
+The compiler fixtures under `crates/matrix-lang/tests` record which snippets the current
+consumer contracts support.
 An implementation must reject unknown words, modifiers, bindings and key fields.
 It must also reject malformed strings, unbalanced braces, invalid child placement, duplicate keys,
 multiple selectable collections in one scope, helper calls and unknown Action arguments.

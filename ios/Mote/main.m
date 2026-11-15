@@ -328,6 +328,8 @@ void mote_ios_text_input_publish(const uint8_t *bytes, size_t length) {
 
 static UIWindow *MoteWindow;
 static UIWindowScene *MoteWindowScene;
+static CGRect MoteKeyboardFrame;
+static __weak UIScreen *MoteKeyboardScreen;
 static UIView *MoteAccessibilityView;
 @class MoteControlElement;
 static NSMutableDictionary<NSNumber *, MoteControlElement *> *MoteAccessibilityElements;
@@ -446,7 +448,32 @@ void mote_ios_attach_view(void *view) {
     MoteTextInput.hidden = YES;
     MoteTextInput.userInteractionEnabled = NO;
     MoteWindow = MoteAccessibilityView.window;
+    static dispatch_once_t keyboardObserver;
+    dispatch_once(&keyboardObserver, ^{
+        void (^changed)(NSNotification *) = ^(NSNotification *notification) {
+            NSValue *frame = notification.userInfo[UIKeyboardFrameEndUserInfoKey];
+            MoteKeyboardFrame = frame ? frame.CGRectValue : CGRectZero;
+            MoteKeyboardScreen = [notification.object isKindOfClass:[UIScreen class]]
+                ? notification.object : nil;
+            mote_ios_text_input_repaint();
+        };
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        [center addObserverForName:UIKeyboardWillChangeFrameNotification object:nil
+                             queue:NSOperationQueue.mainQueue usingBlock:changed];
+        [center addObserverForName:UIKeyboardDidChangeFrameNotification object:nil
+                             queue:NSOperationQueue.mainQueue usingBlock:changed];
+    });
     dispatch_async(dispatch_get_main_queue(), ^{ attachWindowToScene(); });
+}
+
+double mote_ios_keyboard_inset(void) {
+    UIView *view = MoteAccessibilityView;
+    UIScreen *screen = view.window.windowScene.screen;
+    if (!screen || (MoteKeyboardScreen && MoteKeyboardScreen != screen)) return 0;
+    CGRect keyboard = [screen.coordinateSpace convertRect:MoteKeyboardFrame toCoordinateSpace:view];
+    CGRect overlap = CGRectIntersection(keyboard, view.bounds);
+    if (CGRectIsEmpty(overlap) || CGRectGetMaxY(overlap) < CGRectGetMaxY(view.bounds) - 1) return 0;
+    return MAX(0, CGRectGetHeight(overlap) - view.window.safeAreaInsets.bottom);
 }
 
 MoteInsets mote_ios_safe_area(void) {

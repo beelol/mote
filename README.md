@@ -162,6 +162,24 @@ authoritative. Physical iPad voice testing and external Apple work are deferred.
   - [ ] **P2V-10** A clean Overseer worktree consumes the pinned shared crates without boundary
     regressions.
 
+### Matrix Talk and results
+
+The owner approved the Vector mockup and activated this work on 2026-11-14.
+
+- [ ] **[Matrix Talk and results](docs/rfcs/matrix-talk-results.md)**
+  - [ ] **MTX-01** The live native app has a centered Talk circle with clear speaker state,
+    explicit voice controls, persistent typing, and more vertical button padding.
+    [Evidence](docs/verification/MTX-01.md)
+  - [ ] **MTX-02** Talk and validated Matrix results exchange the main stage with the existing
+    red-pixel materialization, immediate hit testing, and Reduce Motion support.
+    [Evidence](docs/verification/MTX-02.md)
+  - [ ] **MTX-03** Mote chooses prose or a validated data-bound Matrix result from the request and
+    available data. PR and flight fixtures cover different requests and replay end to end.
+    [Evidence](docs/verification/MTX-03.md)
+  - [ ] **MTX-04** Mote can reuse a validated, scoped Matrix template with fresh data. Downvoting
+    removes it from reuse and prevents stale or replayed events from restoring it.
+    [Evidence](docs/verification/MTX-04.md)
+
 ### Later
 
 Every other criterion written during planning remains in [docs/backlog.md](docs/backlog.md). The native iPad ACs incorporate their approved Matrix and browser behavior directly and do not activate additional backlog IDs. The older open Matrix parent remains a historical completion record and does not add Raspberry Pi work to the current driver. The owner must explicitly activate anything else.

@@ -1,0 +1,21 @@
+{
+  "rust_release": {
+    "title": "Rust 1.89 highlights",
+    "source": "https://blog.rust-lang.org/2025/08/07/Rust-1.89.0/",
+    "rows": [
+      {"name": "Const generics", "detail": "Use an underscore to infer a const argument from context."},
+      {"name": "Lifetime syntax", "detail": "The compiler warns about inconsistent lifetime notation by default."},
+      {"name": "Cross-target documentation tests", "detail": "Documentation tests run by default even when the target differs from the host."}
+    ]
+  },
+  "wcag_comparison": {
+    "title": "Selected additions in WCAG 2.2",
+    "source": "https://www.w3.org/TR/2024/REC-WCAG22-20241212/#new-features-in-wcag-2-2",
+    "rows": [
+      {"name": "2.4.11 Keep keyboard focus visible", "detail": "AA"},
+      {"name": "2.4.13 Focus indicator appearance", "detail": "AAA"},
+      {"name": "2.5.7 Alternatives to dragging", "detail": "AA"},
+      {"name": "3.2.6 Consistent placement of help", "detail": "A"}
+    ]
+  }
+}

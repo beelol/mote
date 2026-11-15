@@ -65,10 +65,27 @@ enum ControlKind {
 }
 
 pub fn draw(ui: &mut egui::Ui, node: &Node, events: &mut Vec<SurfaceEvent>) {
+    draw_with_transition_namespace(ui, node, events, ui.id());
+}
+
+pub fn draw_with_transition_namespace(
+    ui: &mut egui::Ui,
+    node: &Node,
+    events: &mut Vec<SurfaceEvent>,
+    transition_namespace: egui::Id,
+) {
     let cache = ui.id().with("live-controls");
     let mut live = HashMap::new();
-    let mut strokes = crate::transition::StrokeRegistry::default();
-    draw_at(ui, node, events, &mut Vec::new(), ui.id(), &mut live, &mut strokes);
+    let mut strokes = crate::transition::StrokeRegistry::in_namespace(transition_namespace);
+    draw_at(
+        ui,
+        node,
+        events,
+        &mut Vec::new(),
+        ui.id(),
+        &mut live,
+        &mut strokes,
+    );
     let previous = ui
         .data_mut(|data| data.get_temp::<HashMap<egui::Id, egui::Id>>(cache))
         .unwrap_or_default();
@@ -87,7 +104,7 @@ pub fn draw(ui: &mut egui::Ui, node: &Node, events: &mut Vec<SurfaceEvent>) {
         });
     }
     ui.data_mut(|data| data.insert_temp(cache, live));
-    strokes.finish(ui, ui.id());
+    strokes.finish(ui, transition_namespace);
 }
 
 fn draw_at(
@@ -369,11 +386,19 @@ fn table_cell(ui: &mut egui::Ui, text: &str, role: accesskit::Role, id: egui::Id
 }
 
 fn control<R>(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    control_with_margin(ui, 6, draw)
+}
+
+fn control_with_margin<R>(
+    ui: &mut egui::Ui,
+    margin: i8,
+    draw: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     ui.scope_builder(
         egui::UiBuilder::new().layout(egui::Layout::top_down(egui::Align::Min)),
         |ui| {
             egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(0, 6))
+                .inner_margin(egui::Margin::symmetric(0, margin))
                 .show(ui, draw)
                 .inner
         },
@@ -382,8 +407,9 @@ fn control<R>(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
 }
 
 pub fn button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    control(ui, |ui| {
-        let response = ui.add(egui::Button::new(label).min_size(egui::vec2(48.0, 36.0)));
+    control_with_margin(ui, 4, |ui| {
+        ui.spacing_mut().button_padding.y += 2.0;
+        let response = ui.add(egui::Button::new(label).min_size(egui::vec2(48.0, 40.0)));
         padded_response(ui, response)
     })
 }
@@ -417,21 +443,31 @@ fn identified_control(
     label: &str,
     mut checked: Option<&mut bool>,
 ) -> egui::Response {
-    control(ui, |ui| {
+    let margin = if checked.is_some() { 6 } else { 4 };
+    control_with_margin(ui, margin, |ui| {
         let padding = ui.spacing().button_padding;
         let icon_width = ui.spacing().icon_width;
         let icon_spacing = ui.spacing().icon_spacing;
         let extra = if checked.is_some() {
             egui::vec2(icon_width + icon_spacing, 0.0)
         } else {
-            2.0 * padding
+            2.0 * (padding + egui::vec2(0.0, 2.0))
         };
         let galley = egui::WidgetText::from(label).into_galley(
             ui, None, ui.available_width() - extra.x, egui::TextStyle::Button,
         );
-        let desired = (galley.size() + extra).max(ui.spacing().interact_size);
+        let mut minimum = ui.spacing().interact_size;
+        if checked.is_none() {
+            minimum.y += 4.0;
+        }
+        let desired = (galley.size() + extra).max(minimum);
         let (_, allocated) = ui.allocate_space(desired);
-        let mut response = ui.interact(allocated.expand2(egui::vec2(0.0, 6.0)), id, egui::Sense::click());
+        let target_padding = f32::from(margin).max((48.0 - desired.y) / 2.0);
+        let mut response = ui.interact(
+            allocated.expand2(egui::vec2(0.0, target_padding)),
+            id,
+            egui::Sense::click(),
+        );
         response.rect = allocated;
         response.intrinsic_size = Some(desired);
         if let Some(value) = checked.as_deref_mut() {

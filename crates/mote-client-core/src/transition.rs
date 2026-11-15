@@ -3,6 +3,8 @@ use egui::{Color32, Pos2, Rect, Shape, Stroke};
 
 const DURATION: f64 = 0.120;
 const MAX_PARTICLES: usize = 8192;
+const STAGE_TRAVEL_STROKES: usize = 12;
+const STAGE_PARTICLES_PER_STROKE: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct StructuralId(egui::Id);
@@ -32,6 +34,7 @@ pub struct MaterializeState {
     current: Vec<StructuralStroke>,
     changes: Vec<Change>,
     initialized: bool,
+    talk_ring: Option<StructuralId>,
     #[cfg(any(test, all(target_os = "ios", target_abi = "sim")))]
     observe: bool,
 }
@@ -117,13 +120,19 @@ impl MaterializeState {
 
     pub fn frame(&self, now: f64, reduced_motion: bool, accent: Color32) -> MaterializeFrame {
         let mut frame = MaterializeFrame::default();
+        let travel = (!reduced_motion).then(|| self.stage_travel(now, accent)).flatten();
+        let limit = if travel.is_some() {
+            MAX_PARTICLES - STAGE_TRAVEL_STROKES * STAGE_PARTICLES_PER_STROKE
+        } else {
+            MAX_PARTICLES
+        };
         let stroke_count = self
             .changes
             .iter()
             .filter(|change| now - change.started + 1e-9 < DURATION)
             .map(|change| usize::from(change.old.is_some()) + usize::from(change.new.is_some()))
             .sum::<usize>();
-        let budget = MAX_PARTICLES / stroke_count.max(1);
+        let budget = limit / stroke_count.max(1);
         for change in &self.changes {
             let elapsed = (now - change.started).max(0.0);
             if elapsed + 1e-9 >= DURATION {
@@ -142,7 +151,7 @@ impl MaterializeState {
                         clip_rect: new.clip,
                         shape: Shape::line(
                             new.points.clone(),
-                            Stroke::new(2.0, accent.gamma_multiply(1.0 - t)),
+                            Stroke::new(2.0_f32, accent.gamma_multiply(1.0 - t)),
                         ),
                     });
                 }
@@ -185,7 +194,83 @@ impl MaterializeState {
                 });
             }
         }
+        if let Some((owner, paint)) = travel {
+            #[cfg(any(test, all(target_os = "ios", target_abi = "sim")))]
+            if self.observe {
+                frame.paint_owners.push(owner);
+            }
+            let _ = owner;
+            frame.paint.push(paint);
+        }
         frame
+    }
+
+    fn stage_travel(
+        &self,
+        now: f64,
+        accent: Color32,
+    ) -> Option<(StructuralId, egui::epaint::ClippedShape)> {
+        let ring_id = self.talk_ring?;
+        let ring_change = self.changes.iter().find(|change| {
+            change.old.is_none() != change.new.is_none()
+                && change
+                    .old
+                    .as_ref()
+                    .or(change.new.as_ref())
+                    .is_some_and(|stroke| stroke.id == ring_id)
+        })?;
+        let elapsed = (now - ring_change.started).max(0.0);
+        if elapsed + 1e-9 >= DURATION {
+            return None;
+        }
+        let incoming_ring = ring_change.new.is_some();
+        let ring = ring_change.new.as_ref().or(ring_change.old.as_ref())?;
+        let mut clip = ring.clip;
+        let other_points: Vec<_> = self
+            .changes
+            .iter()
+            .filter(|change| change.started == ring_change.started)
+            .filter_map(|change| {
+                if incoming_ring {
+                    change.old.as_ref()
+                } else {
+                    change.new.as_ref()
+                }
+            })
+            .take(STAGE_TRAVEL_STROKES)
+            .flat_map(|stroke| {
+                clip = clip.union(stroke.clip);
+                samples(stroke, STAGE_PARTICLES_PER_STROKE)
+            })
+            .collect();
+        let ring_points = samples(ring, other_points.len());
+        let t = (elapsed / DURATION) as f32;
+        let progress = t * t * (3.0 - 2.0 * t);
+        let color = accent.gamma_multiply(0.25 + 0.75 * (std::f32::consts::PI * t).sin());
+        let shapes: Vec<_> = ring_points
+            .into_iter()
+            .zip(other_points)
+            .map(|(ring, other)| {
+                let (from, to) = if incoming_ring {
+                    (other, ring)
+                } else {
+                    (ring, other)
+                };
+                let center = from + (to - from) * progress;
+                Shape::rect_filled(
+                    Rect::from_center_size(center, egui::vec2(4.0, 4.0)),
+                    0,
+                    color,
+                )
+            })
+            .collect();
+        (!shapes.is_empty()).then_some((
+            ring_id,
+            egui::epaint::ClippedShape {
+                clip_rect: clip,
+                shape: Shape::Vec(shapes),
+            },
+        ))
     }
 }
 
@@ -242,10 +327,16 @@ pub fn set_reduced_motion(ctx: &egui::Context, reduced: bool) {
     ctx.data_mut(|data| data.insert_temp(egui::Id::new("vector-reduced-motion"), reduced));
 }
 
+pub(crate) fn reduced_motion(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|data| data.get_temp::<bool>(egui::Id::new("vector-reduced-motion")))
+        .unwrap_or(false)
+}
+
 #[derive(Default)]
 pub(crate) struct StrokeRegistry {
     strokes: Vec<StructuralStroke>,
     slots: Vec<(egui::LayerId, egui::layers::ShapeIdx)>,
+    namespace: Option<egui::Id>,
 }
 
 pub(crate) fn paint_start(ui: &egui::Ui) -> usize {
@@ -257,6 +348,30 @@ pub(crate) fn paint_start(ui: &egui::Ui) -> usize {
 }
 
 impl StrokeRegistry {
+    pub(crate) fn in_namespace(namespace: egui::Id) -> Self {
+        Self {
+            namespace: Some(namespace),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn line(
+        &mut self,
+        ui: &egui::Ui,
+        id: StructuralId,
+        points: Vec<Pos2>,
+        stroke: Stroke,
+    ) {
+        let slot = ui.painter().add(Shape::line(points.clone(), stroke));
+        self.strokes.push(StructuralStroke {
+            id,
+            points,
+            clip: ui.clip_rect(),
+            stroke,
+        });
+        self.slots.push((ui.layer_id(), slot));
+    }
+
     pub fn capture(
         &mut self,
         ui: &egui::Ui,
@@ -266,6 +381,7 @@ impl StrokeRegistry {
         start: usize,
         lines_only: bool,
     ) {
+        let namespace = self.namespace.unwrap_or(namespace);
         let shapes = ui.ctx().graphics(|graphics| {
             graphics
                 .get(ui.layer_id())
@@ -301,15 +417,32 @@ impl StrokeRegistry {
     }
 
     pub fn finish(self, ui: &egui::Ui, namespace: egui::Id) {
+        self.finish_frame(ui, namespace, None);
+    }
+
+    pub(crate) fn finish_with_visibility(
+        self,
+        ui: &egui::Ui,
+        namespace: egui::Id,
+        stroke: StructuralId,
+    ) -> bool {
+        self.finish_frame(ui, namespace, Some(stroke))
+    }
+
+    fn finish_frame(
+        self,
+        ui: &egui::Ui,
+        namespace: egui::Id,
+        stroke: Option<StructuralId>,
+    ) -> bool {
         let key = namespace.with("vector-materialize");
         let mut state = ui
             .data_mut(|data| data.get_temp::<MaterializeState>(key))
             .unwrap_or_default();
         let now = ui.input(|input| input.time);
+        state.talk_ring = Some(StructuralId::new(namespace, &[], "talk-ring", 0));
         state.replace(self.strokes.clone(), now);
-        let reduced = ui
-            .data_mut(|data| data.get_temp::<bool>(egui::Id::new("vector-reduced-motion")))
-            .unwrap_or(false);
+        let reduced = reduced_motion(ui.ctx());
         #[cfg(any(test, all(target_os = "ios", target_abi = "sim")))]
         {
             state.observe = ui
@@ -317,6 +450,7 @@ impl StrokeRegistry {
                 .unwrap_or(false);
         }
         let frame = state.frame(now, reduced, ui.visuals().selection.stroke.color);
+        let stroke_visible = stroke.is_none_or(|stroke| !frame.hidden.contains(&stroke));
         #[cfg(any(test, all(target_os = "ios", target_abi = "sim")))]
         if state.observe {
             let observations: std::collections::HashMap<_, _> = self
@@ -378,6 +512,7 @@ impl StrokeRegistry {
             ui.ctx().request_repaint();
         }
         ui.data_mut(|data| data.insert_temp(key, state));
+        stroke_visible
     }
 }
 
@@ -491,6 +626,21 @@ mod tests {
             .collect()
     }
 
+    fn button_border(output: &egui::FullOutput, label: &str) -> egui::epaint::RectShape {
+        let center = output.shapes.iter().find_map(|shape| match &shape.shape {
+            Shape::Text(text) if text.galley.text() == label => {
+                Some(text.pos + text.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        }).expect("button label remains painted");
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.rect.contains(center) => {
+                Some(rect.clone())
+            }
+            _ => None,
+        }).expect("button border remains painted")
+    }
+
     #[test]
     fn changed_strokes_materialize_at_0_60_120_ms() {
         let frames = switch_frames();
@@ -516,8 +666,44 @@ mod tests {
             id: StructuralId::new(egui::Id::new("surface"), &[part], "divider", 0),
             points: vec![egui::pos2(20.0, y), egui::pos2(60.0, y)],
             clip: Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(100.0, 100.0)),
-            stroke: Stroke::new(1.0, Color32::from_rgb(104, 29, 36)),
+            stroke: Stroke::new(1.0_f32, Color32::from_rgb(104, 29, 36)),
         }
+    }
+
+    #[test]
+    fn square_particles_travel_between_talk_and_result_strokes_in_both_directions() {
+        let namespace = egui::Id::new("surface");
+        let ring_id = StructuralId::new(namespace, &[], "talk-ring", 0);
+        let clip = Rect::from_min_max(Pos2::ZERO, egui::pos2(100.0, 240.0));
+        let ring = StructuralStroke {
+            id: ring_id,
+            clip,
+            ..line(0, 180.0)
+        };
+        let result = StructuralStroke {
+            clip,
+            ..line(1, 40.0)
+        };
+        let mut state = MaterializeState {
+            talk_ring: Some(ring_id),
+            ..Default::default()
+        };
+        state.replace(vec![ring.clone()], 0.0);
+        state.replace(vec![result], 1.0);
+        let first_y = |state: &MaterializeState, time, reduced| {
+            let frame = state.frame(time, reduced, Color32::RED);
+            particles(&frame.paint[frame.paint.len() - 1..])[0]
+                .center()
+                .y
+        };
+        assert_eq!(first_y(&state, 1.0, false), 180.0);
+        assert_eq!(first_y(&state, 1.06, false), 110.0);
+        assert!(particles(&state.frame(1.12, false, Color32::RED).paint).is_empty());
+        assert!(particles(&state.frame(1.06, true, Color32::RED).paint).is_empty());
+        state.replace(vec![ring], 2.0);
+        assert_eq!(first_y(&state, 2.0, false), 40.0);
+        assert_eq!(first_y(&state, 2.06, false), 110.0);
+        assert!(particles(&state.frame(2.12, false, Color32::RED).paint).is_empty());
     }
 
     #[test]
@@ -1066,18 +1252,7 @@ mod tests {
         };
         let before = render(0.0, false);
         let first = render(1.0, true);
-        let stable = |output: &egui::FullOutput| {
-            output
-                .shapes
-                .iter()
-                .find_map(|shape| match &shape.shape {
-                    Shape::Rect(rect) if rect.rect.top() == 14.0 && rect.stroke.width == 1.0 => {
-                        Some(rect.clone())
-                    }
-                    _ => None,
-                })
-                .expect("first control border remains painted")
-        };
+        let stable = |output: &egui::FullOutput| button_border(output, "Stable");
         assert_eq!(stable(&before), stable(&first));
         assert!(!particles(&first.shapes).is_empty());
         assert_eq!(stable(&before), stable(&render(1.06, true)));
@@ -1147,18 +1322,8 @@ mod tests {
             );
             (output, emitted)
         };
-        let border = |output: egui::FullOutput| {
-            output
-                .shapes
-                .into_iter()
-                .find_map(|shape| match shape.shape {
-                    Shape::Rect(rect) if rect.rect.height() == 36.0 => Some(rect.rect),
-                    _ => None,
-                })
-                .unwrap()
-        };
-        let old = border(render(&context(), false, vec![]).0);
-        let new = border(render(&context(), true, vec![]).0);
+        let old = button_border(&render(&context(), false, vec![]).0, "Run").rect;
+        let new = button_border(&render(&context(), true, vec![]).0, "Run").rect;
         assert!(!old.intersects(new));
         for (pos, expected) in [
             (old.center(), vec![]),

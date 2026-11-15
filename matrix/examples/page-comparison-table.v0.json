@@ -1,0 +1,17 @@
+{
+  "type": "stack",
+  "children": [
+    {"type": "text", "value": "Selected additions in WCAG 2.2"},
+    {
+      "type": "table",
+      "columns": ["Criterion", "Level"],
+      "rows": [
+        ["2.4.11 Keep keyboard focus visible", "AA"],
+        ["2.4.13 Focus indicator appearance", "AAA"],
+        ["2.5.7 Alternatives to dragging", "AA"],
+        ["3.2.6 Consistent placement of help", "A"]
+      ]
+    },
+    {"type": "text", "value": "https://www.w3.org/TR/2024/REC-WCAG22-20241212/#new-features-in-wcag-2-2"}
+  ]
+}

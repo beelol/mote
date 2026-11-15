@@ -9,8 +9,10 @@ Rules set by the owner.
 - Replace `docs/HANDOFF.md` after each work batch. Delete it only when nothing needs transfer.
 - Use Rust 2021. Before every commit run `cargo test --workspace` and
   `cargo clippy --workspace -- -D warnings`.
-- Keep `models.local_only = true`. Use only the three Ollama models named in v0 section 0. Do not
-  use API keys or subscription harnesses until the owner changes this rule.
+- Keep `models.local_only = true` for the app and daemon. Use only the three Ollama models named
+  in v0 section 0 for normal operation. Opt-in Matrix development tests may use the Gemini API
+  free tier with synthetic fixture inputs. The API key stays outside source, fixtures and logs.
+  Do not use paid Gemini calls, other remote providers or subscription harnesses.
 - Ledger every model call. Redact every event before storage. Parse model decisions as structured
   JSON and fail closed. Do not regex natural-language verdicts.
 - Preserve unrelated work. Do not create `knowledge/` fragments.

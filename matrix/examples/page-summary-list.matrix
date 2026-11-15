@@ -1,0 +1,12 @@
+screen {
+  text page.title
+  list from page.rows {
+    item {
+      col {
+        text .name
+        text .detail
+      }
+    }
+  }
+  text page.source
+}

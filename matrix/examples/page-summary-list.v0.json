@@ -1,0 +1,24 @@
+{
+  "type": "stack",
+  "children": [
+    {"type": "text", "value": "Rust 1.89 highlights"},
+    {
+      "type": "list",
+      "children": [
+        {"type": "stack", "children": [
+          {"type": "text", "value": "Const generics"},
+          {"type": "text", "value": "Use an underscore to infer a const argument from context."}
+        ]},
+        {"type": "stack", "children": [
+          {"type": "text", "value": "Lifetime syntax"},
+          {"type": "text", "value": "The compiler warns about inconsistent lifetime notation by default."}
+        ]},
+        {"type": "stack", "children": [
+          {"type": "text", "value": "Cross-target documentation tests"},
+          {"type": "text", "value": "Documentation tests run by default even when the target differs from the host."}
+        ]}
+      ]
+    },
+    {"type": "text", "value": "https://blog.rust-lang.org/2025/08/07/Rust-1.89.0/"}
+  ]
+}

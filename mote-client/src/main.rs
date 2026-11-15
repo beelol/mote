@@ -19,6 +19,7 @@ mod stream;
 mod surface;
 mod surface_v1;
 mod theme;
+mod voice;
 
 #[cfg(test)]
 use matrix_submission::submit_matrix;

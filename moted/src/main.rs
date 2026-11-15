@@ -246,6 +246,7 @@ struct MatrixCommit<'a> {
 enum MatrixCandidateFinalization {
     Committed(Value),
     Rejected(Value),
+    Superseded,
 }
 
 #[allow(dead_code)]
@@ -489,12 +490,13 @@ impl Daemon {
         }
         let stream = candidates.remove(&key).unwrap();
         drop(candidates);
-        match self.finalize_matrix_candidate(thread, stream)? {
+        match self.finalize_matrix_candidate(thread, stream, None)? {
             MatrixCandidateFinalization::Committed(response) => Ok(response),
             MatrixCandidateFinalization::Rejected(diagnostics) => {
                 self.emit_matrix_diagnostic(thread, Some(candidate), &diagnostics)?;
                 Ok(json!({"status":"rejected", "diagnostics":diagnostics}))
             }
+            MatrixCandidateFinalization::Superseded => Ok(json!({"status":"superseded"})),
         }
     }
 
@@ -502,14 +504,19 @@ impl Daemon {
         &self,
         thread: &str,
         stream: matrix_lang::CandidateStream,
+        base_seq: Option<i64>,
     ) -> Result<MatrixCandidateFinalization, RpcError> {
-        let parsed = match stream.finalize() {
+        let parsed = stream.finalize();
+        let mut sources = self.matrix_sources.lock().unwrap();
+        if base_seq.is_some_and(|expected| expected != self.matrix_surface_seq(thread)) {
+            return Ok(MatrixCandidateFinalization::Superseded);
+        }
+        let parsed = match parsed {
             Ok(parsed) => parsed,
             Err(errors) => {
                 return Ok(MatrixCandidateFinalization::Rejected(matrix::diagnostics(&errors)));
             }
         };
-        let mut sources = self.matrix_sources.lock().unwrap();
         let mut snapshots = self.matrix_snapshots.lock().unwrap();
         let snapshot = self.pipeline_snapshot()?;
         let host = snapshots.get(thread).cloned().unwrap_or_default();
@@ -542,10 +549,19 @@ impl Daemon {
         &self,
         thread: &str,
         source: &str,
+        base_seq: Option<i64>,
     ) -> Result<MatrixCandidateFinalization, RpcError> {
         let mut stream = matrix_lang::CandidateStream::new();
         stream.push(source.as_bytes());
-        self.finalize_matrix_candidate(thread, stream)
+        self.finalize_matrix_candidate(thread, stream, base_seq)
+    }
+
+    fn matrix_surface_seq(&self, thread: &str) -> i64 {
+        self.matrix_surfaces
+            .lock()
+            .unwrap()
+            .get(thread)
+            .map_or(0, |surface| surface.seq)
     }
 
     #[allow(dead_code)]
@@ -581,20 +597,11 @@ impl Daemon {
     where
         F: FnMut(&inferred_ui::SurfaceInputs<'_>) -> Result<inferred_ui::SurfaceDecision, String>,
     {
-        let prior_source = self
-            .matrix_sources
-            .lock()
-            .unwrap()
-            .get(thread)
-            .cloned()
-            .unwrap_or_default();
-        let surface_seq = self
-            .matrix_surfaces
-            .lock()
-            .unwrap()
-            .get(thread)
-            .map_or(0, |surface| surface.seq);
-        let safe_prior = mote_redact::redact(&prior_source);
+        let (safe_prior, surface_seq) = {
+            let sources = self.matrix_sources.lock().unwrap();
+            let prior = sources.get(thread).map_or("", String::as_str);
+            (mote_redact::redact(prior), self.matrix_surface_seq(thread))
+        };
         let first = inferred_ui::SurfaceInputs {
             request,
             prose,
@@ -607,9 +614,10 @@ impl Daemon {
         }) else {
             return Ok(json!({"status":"none"}));
         };
-        let diagnostics = match self.finalize_inferred_source(thread, &source)? {
+        let diagnostics = match self.finalize_inferred_source(thread, &source, Some(surface_seq))? {
             MatrixCandidateFinalization::Committed(response) => return Ok(response),
             MatrixCandidateFinalization::Rejected(diagnostics) => diagnostics,
+            MatrixCandidateFinalization::Superseded => return Ok(json!({"status":"none"})),
         };
         let may_retry = self
             .inferred_retry_budget
@@ -634,8 +642,9 @@ impl Daemon {
         }) else {
             return Ok(json!({"status":"none"}));
         };
-        match self.finalize_inferred_source(thread, &source)? {
+        match self.finalize_inferred_source(thread, &source, Some(surface_seq))? {
             MatrixCandidateFinalization::Committed(response) => Ok(response),
+            MatrixCandidateFinalization::Superseded => Ok(json!({"status":"none"})),
             MatrixCandidateFinalization::Rejected(diagnostics) => {
                 self.emit_matrix_diagnostic(thread, Some(candidate), &diagnostics)?;
                 Ok(json!({"status":"rejected", "diagnostics":diagnostics}))
@@ -2586,6 +2595,128 @@ mod approval_dispatch_tests {
     }
 
     #[test]
+    fn fixture_results_follow_the_production_inference_and_commit_path() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            name: String,
+            request: String,
+            prose: String,
+            rows: Vec<String>,
+            decisions: Vec<Value>,
+            heading: Option<String>,
+        }
+
+        let authored = include_str!("../tests/fixtures/matrix-result-replay.json");
+        let captured = std::env::var_os("MOTE_MATRIX_REPLAY_FIXTURE")
+            .map(|path| std::fs::read_to_string(path).expect("read Matrix replay fixture"));
+        let cases: Vec<Case> = serde_json::from_str(captured.as_deref().unwrap_or(authored))
+            .expect("decode Matrix replay fixture");
+        assert_eq!(cases.len(), 4);
+        let server = mote_testkit::ScriptedServer::start().unwrap();
+        server.set_models(vec![("qwen3:4b".into(), 1)]);
+        server.set_model_digest("qwen3:4b", "sha256:good");
+        let (data, _) = dirs("matrix-result-replay");
+        activate_turns(&data);
+        let mut daemon = daemon(&data);
+        daemon.client = Ollama::new(server.base_url());
+
+        let queue = |model, content: &str| {
+            server.queue_chat_chunks(
+                model,
+                vec![json!({"message":{"content":content},"done":true}).to_string()],
+            );
+        };
+        let mut expected_surface_calls = 0;
+        let mut prior = None;
+        for case in cases {
+            queue("qwen3:0.6b", r#"{"route":"talk","reason":"simple"}"#);
+            queue("qwen3:4b", &case.prose);
+            for decision in &case.decisions {
+                queue("qwen3:4b", &decision.to_string());
+            }
+            expected_surface_calls += case.decisions.len();
+            daemon.matrix_snapshots.lock().unwrap().insert(
+                "main".into(),
+                matrix::HostSnapshot::ready(0.0, case.rows.iter().cloned()),
+            );
+
+            let before = daemon.log.max_seq().unwrap();
+            let result = daemon
+                .handle_turn(&json!({"thread":"main","message":case.request}))
+                .unwrap();
+            assert_eq!(result["status"], "done", "{}", case.name);
+            let events: Vec<_> = daemon
+                .log
+                .recent_since(0, 100)
+                .unwrap()
+                .into_iter()
+                .filter(|event| event.seq > before)
+                .collect();
+            let done = events
+                .iter()
+                .find(|event| event.kind == "talk.done")
+                .unwrap();
+            assert!(events.iter().any(|event| {
+                event.kind == "talk.delta" && event.payload["text"] == case.prose
+            }));
+            let surfaces: Vec<_> = events
+                .iter()
+                .filter(|event| event.kind == "ui.surface")
+                .collect();
+            let committed = daemon
+                .matrix_surfaces
+                .lock()
+                .unwrap()
+                .get("main")
+                .cloned();
+            if let Some(heading) = case.heading {
+                assert_eq!(surfaces.len(), 1, "{}", case.name);
+                assert!(surfaces[0].seq > done.seq);
+                let rows: Vec<_> = case
+                    .rows
+                    .iter()
+                    .map(|row| json!({"type":"text","value":row}))
+                    .collect();
+                assert_eq!(
+                    surfaces[0].payload["surface"],
+                    json!({"type":"stack","children":[
+                        {"type":"text","value":heading},
+                        {"type":"list","children":rows}
+                    ]})
+                );
+                prior = committed;
+            } else {
+                assert!(surfaces.is_empty(), "{}", case.name);
+                assert_eq!(committed, prior, "{}", case.name);
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|event| event.kind == "ui.diagnostic")
+                        .count(),
+                    usize::from(case.decisions.len() == 2),
+                    "{}",
+                    case.name
+                );
+            }
+        }
+
+        let store = daemon.store.lock().unwrap();
+        assert_eq!(
+            store
+                .ledger_since(0)
+                .unwrap()
+                .iter()
+                .filter(|row| row.lane == "surface")
+                .count(),
+            expected_surface_calls
+        );
+        assert_eq!(
+            store.count_packs().unwrap(),
+            8 + expected_surface_calls as i64
+        );
+    }
+
+    #[test]
     fn inferred_production_turn_commits_one_surface_after_completed_prose() {
         let server = activated_turn_server();
         server.queue_chat_chunks("qwen3:4b", vec![json!({
@@ -3145,6 +3276,53 @@ mod approval_dispatch_tests {
                 .unwrap();
             assert_eq!(outcome, SurfaceInferenceOutcome::Rejected, "{name}");
             assert_eq!(*daemon.matrix_surfaces.lock().unwrap(), prior, "{name}");
+        }
+    }
+
+    #[test]
+    fn inferred_result_cannot_replace_a_surface_committed_during_generation() {
+        for replace_during_retry in [false, true] {
+            let (data, _) = dirs("inferred-surface-superseded");
+            let daemon = daemon(&data);
+            daemon
+                .render_matrix("main", r#"screen { text "Earlier" }"#, true)
+                .unwrap();
+            let mut calls = 0;
+            let result = daemon
+                .infer_surface_with(
+                    "main",
+                    "slow-candidate",
+                    "show a result",
+                    "answer",
+                    std::time::Instant::now(),
+                    |_| {
+                        calls += 1;
+                        if replace_during_retry && calls == 1 {
+                            return Ok(inferred_ui::SurfaceDecision::Matrix {
+                                source: "screen { text missing_binding }".into(),
+                            });
+                        }
+                        daemon
+                            .render_matrix("main", r#"screen { text "Newer" }"#, true)
+                            .unwrap();
+                        Ok(inferred_ui::SurfaceDecision::Matrix {
+                            source: r#"screen { text "Stale" }"#.into(),
+                        })
+                    },
+                )
+                .unwrap();
+            assert_eq!(result["status"], "none");
+            assert_eq!(calls, if replace_during_retry { 2 } else { 1 });
+            let events = daemon.log.recent_kind_since("ui.surface", 0, 10).unwrap();
+            assert_eq!(events.len(), 2);
+            let last = &events[0];
+            assert_eq!(last.seq, daemon.matrix_surface_seq("main"));
+            assert!(last.payload.to_string().contains("Newer"));
+            assert!(daemon
+                .log
+                .recent_kind_since("ui.diagnostic", 0, 10)
+                .unwrap()
+                .is_empty());
         }
     }
 

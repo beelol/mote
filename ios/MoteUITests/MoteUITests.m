@@ -2041,9 +2041,11 @@ PHYSICAL_GALLERY_CASE(testPhysicalGalleryFixtureLandscape, @"Fixture", UIDeviceO
 - (void)sendInferenceMessage:(NSString *)message prose:(NSString *)prose app:(XCUIApplication *)app {
     [self tapText:@"Message your Mote host" app:app];
     XCTAssertTrue([app.keyboards.firstMatch waitForExistenceWithTimeout:5]);
-    [app.textViews.firstMatch typeText:message];
+    XCUIElement *composer = app.textFields[@"mote.native-text-input"];
+    XCTAssertTrue([composer waitForExistenceWithTimeout:5]);
+    [composer typeText:message];
     [self tapText:@"Send" app:app];
-    [self assertText:prose app:app];
+    if (prose) [self assertText:prose app:app];
 }
 
 - (void)testInferredSurfaceSuccessRetryPreservationAndFallback {
@@ -2051,12 +2053,19 @@ PHYSICAL_GALLERY_CASE(testPhysicalGalleryFixtureLandscape, @"Fixture", UIDeviceO
     [app activate];
     [self assertText:@"Inference: online" app:app];
     [self assertText:@"Prior panel" app:app];
-    [self sendInferenceMessage:@"Show a success panel" prose:@"Success prose." app:app];
+    [self tapText:@"Talk" app:app];
+    [self assertText:@"Voice off" app:app];
+    [self assertText:@"Start voice" app:app];
+    XCTAssertFalse([[self visibleText:app] containsString:@"Prior panel"]);
+    [self capture:@"inferred-talk-voice-off" app:app];
+    [self tapText:@"Results" app:app];
+    [self assertText:@"Prior panel" app:app];
+    [self sendInferenceMessage:@"Show a success panel" prose:nil app:app];
     [self assertText:@"Success panel" app:app];
     [self capture:@"inferred-success" app:app];
     [self tapText:@"Refresh" app:app];
     [self assertText:@"Host accepted interaction" app:app];
-    [self sendInferenceMessage:@"Recover a panel" prose:@"Recovery prose." app:app];
+    [self sendInferenceMessage:@"Recover a panel" prose:nil app:app];
     [self assertText:@"Recovered panel" app:app];
     [self capture:@"inferred-one-retry" app:app];
     [self sendInferenceMessage:@"Keep my prior panel" prose:@"Preservation prose." app:app];

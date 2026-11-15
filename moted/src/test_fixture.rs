@@ -9,6 +9,24 @@ pub fn start(models: &ScriptedServer) -> FixtureResult<LoopbackHost<impl Dispatc
     LoopbackHost::start(|data| build(data, models))
 }
 
+pub fn start_with_surface_inference(
+    models: &ScriptedServer,
+    digest: &str,
+) -> FixtureResult<LoopbackHost<impl Dispatch>> {
+    LoopbackHost::start(|data| {
+        let enabled = surface_activation::SurfaceActivationStore::new(data).record(
+            digest,
+            &bench::current_surface_corpus_hash(),
+            190,
+            200,
+        )?;
+        if !enabled {
+            return Err(std::io::Error::other("invalid fixture model digest").into());
+        }
+        build(data, models)
+    })
+}
+
 pub(super) fn build(
     data: &Path,
     models: &ScriptedServer,

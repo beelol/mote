@@ -1,0 +1,8 @@
+screen {
+  text page.title
+  table from page.rows {
+    column "Criterion" .name
+    column "Level" .detail
+  }
+  text page.source
+}

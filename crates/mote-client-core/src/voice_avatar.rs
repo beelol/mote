@@ -49,11 +49,11 @@ impl VoiceState {
         }
     }
 
-    const fn can_start(self) -> bool {
+    pub(crate) const fn can_start(self) -> bool {
         matches!(self, Self::Off | Self::Unavailable | Self::Error)
     }
 
-    const fn control_label(self) -> &'static str {
+    pub(crate) const fn control_label(self) -> &'static str {
         if self.can_start() {
             "Start voice"
         } else {
@@ -73,6 +73,15 @@ impl VoiceState {
 pub enum VoiceAction {
     Start,
     Stop,
+}
+
+impl VoiceAction {
+    pub const fn method(self) -> &'static str {
+        match self {
+            Self::Start => "voice.start",
+            Self::Stop => "voice.stop",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -204,7 +213,7 @@ fn paint_avatar(ui: &egui::Ui, center: Pos2, visual: Visual, scale: f32) {
         core_radius,
         tint(accent, 0.12 + visual.intensity * 0.08),
     );
-    painter.circle_stroke(center, core_radius, Stroke::new(1.0, accent));
+    painter.circle_stroke(center, core_radius, Stroke::new(1.0_f32, accent));
 
     for ring in 0..3 {
         let radius = (51.0 + ring as f32 * 13.0) * scale;

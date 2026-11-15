@@ -6,10 +6,24 @@ static RETURN: Mutex<Option<u64>> = Mutex::new(None);
 #[cfg(target_os = "ios")]
 extern "C" {
     fn mote_ios_text_input_publish(bytes: *const u8, length: usize);
+    fn mote_ios_keyboard_inset() -> f64;
+}
+
+#[cfg(target_os = "ios")]
+pub fn keyboard_inset() -> f32 {
+    unsafe { mote_ios_keyboard_inset() as f32 }
 }
 
 pub fn install(ctx: &egui::Context) {
     let _ = CONTEXT.set(ctx.clone());
+}
+
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub extern "C" fn mote_ios_text_input_repaint() {
+    if let Some(ctx) = CONTEXT.get() {
+        ctx.request_repaint();
+    }
 }
 
 #[no_mangle]

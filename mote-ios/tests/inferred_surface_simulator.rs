@@ -4,7 +4,6 @@ use mote_protocol::{Event, ThreadProjection};
 use mote_testkit::ScriptedServer;
 use serde_json::json;
 use std::{
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -59,11 +58,9 @@ fn native_inferred_success_retry_preservation_and_prose_fallback() {
         ],
     );
     let models = ScriptedServer::start().unwrap();
-    let attestation_path = std::env::var("MOTE_SURFACE_ATTESTATION").unwrap();
-    let attestation = std::fs::read(attestation_path).unwrap();
-    let identity: serde_json::Value = serde_json::from_slice(&attestation).unwrap();
+    let model_digest = "sha256:scripted-matrix-fixture";
     models.set_models(vec![("qwen3:4b".into(), 1), ("qwen3:0.6b".into(), 1)]);
-    models.set_model_digest("qwen3:4b", identity["model_digest"].as_str().unwrap());
+    models.set_model_digest("qwen3:4b", model_digest);
     for (prose, decisions) in [
         (
             "Success prose.",
@@ -97,14 +94,8 @@ fn native_inferred_success_retry_preservation_and_prose_fallback() {
             queue(&models, "qwen3:4b", &decision.to_string());
         }
     }
-    let host = moted::test_fixture::start(&models).unwrap();
+    let host = moted::test_fixture::start_with_surface_inference(&models, model_digest).unwrap();
     let data = host.root().join("data");
-    std::fs::write(data.join("surface-activation.json"), attestation).unwrap();
-    std::fs::set_permissions(
-        data.join("surface-activation.json"),
-        std::fs::Permissions::from_mode(0o600),
-    )
-    .unwrap();
     host.daemon().call("matrix.render", json!({"thread":"main","source":"screen { text \"Prior panel\" button \"Refresh\" -> refresh }"})).unwrap();
     let container = PathBuf::from(command(
         "xcrun",

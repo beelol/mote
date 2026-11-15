@@ -1,5 +1,9 @@
 use crate::keychain::StoredCredential;
 use anyhow::{ensure, Result};
+use mote_client_core::{
+    talk_stage::{self, TalkStage},
+    voice_avatar::{VoiceAction, VoiceState},
+};
 use mote_gateway::{ClientCredential, GatewayClient, GatewayConfig};
 use mote_host_client::{
     CredentialStore, HostCommand, HostEventStream, HostRequestTransport, HostTransport,
@@ -7,7 +11,6 @@ use mote_host_client::{
 use mote_protocol::{
     ClientFrame, Cursor, HostError, HostErrorCode, HostFrame, HostId, HostSnapshot, RequestId,
 };
-use mote_client_core::voice_avatar::{VoiceAction, VoiceState};
 use serde::Deserialize;
 use std::{
     net::SocketAddr,
@@ -406,6 +409,11 @@ pub struct LiveRuntime {
     pub(crate) authenticated: bool,
 }
 
+enum ResultTree {
+    Matrix(mote_ui::v1::Surface),
+    Legacy(mote_ui::Node),
+}
+
 #[derive(Default)]
 pub(crate) struct VoiceRuntimeState {
     statuses: BTreeMap<HostId, VoicePresentation>,
@@ -696,11 +704,7 @@ impl LiveRuntime {
         let Some(host) = self.directory.selected_host().cloned() else {
             return false;
         };
-        let method = match action {
-            VoiceAction::Start => "voice.start",
-            VoiceAction::Stop => "voice.stop",
-        };
-        self.send_voice_method(&host, method, Some(action))
+        self.send_voice_method(&host, action.method(), Some(action))
     }
 
     fn send_voice_method(
@@ -835,11 +839,48 @@ impl LiveRuntime {
         let mut pair_another = false;
         let mut header = egui::Frame::side_top_panel(&ctx.style());
         header.inner_margin.top = header.inner_margin.top.saturating_add(safe.top);
+        header.inner_margin.left = header.inner_margin.left.saturating_add(safe.left);
+        header.inner_margin.right = header.inner_margin.right.saturating_add(safe.right);
         let selected = self.directory.selected_host().cloned();
+        let selected_state = selected
+            .as_ref()
+            .and_then(|host| self.directory.state(host).ok());
+        let thread = selected_state
+            .and_then(|state| state.selected_thread())
+            .unwrap_or("main")
+            .to_owned();
+        let committed = selected_state.and_then(|state| state.surfaces().get(&thread));
+        let surface = committed.and_then(|surfaces| {
+            surfaces.values().rev().find_map(|surface| {
+                let bytes = serde_json::to_vec(&surface.tree).ok()?;
+                let tree = mote_ui::v1::validate(&bytes)
+                    .map(ResultTree::Matrix)
+                    .or_else(|_| mote_ui::validate(&bytes).map(ResultTree::Legacy))
+                    .ok()?;
+                Some((surface.clone(), tree))
+            })
+        });
+        let incompatible =
+            surface.is_none() && committed.is_some_and(|surfaces| !surfaces.is_empty());
+        let stage_id = egui::Id::new(("live-surface-transition", &selected, &thread));
+        let mut stage = ctx
+            .data_mut(|data| data.get_temp::<talk_stage::Selection>(stage_id))
+            .unwrap_or_default();
+        stage.observe(surface.as_ref().map(|(surface, _)| surface.surface_seq));
+        let voice = self.selected_voice();
         egui::TopBottomPanel::top("live-hosts")
             .frame(header)
             .show(ctx, |ui| {
-                ui.heading("Mote");
+                ui.horizontal(|ui| {
+                    ui.heading("Mote");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        stage.tabs(ui);
+                        if stage.results() && talk_stage::stop_control(ui, voice.state) {
+                            self.voice_action(VoiceAction::Stop);
+                        }
+                    });
+                });
+                talk_stage::stage_rule(ui);
                 let hosts: Vec<_> = self.directory.hosts().cloned().collect();
                 ui.horizontal_wrapped(|ui| {
                     for host in hosts {
@@ -915,6 +956,32 @@ impl LiveRuntime {
                         status.clone(),
                     );
                 }
+                if incompatible {
+                    live_label(
+                        ui,
+                        ui.make_persistent_id("incompatible-surface"),
+                        "This committed surface requires a compatible client".into(),
+                    );
+                }
+            });
+        #[cfg(target_os = "ios")]
+        {
+            let keyboard = crate::native_text::keyboard_inset();
+            if keyboard > 0.0 {
+                egui::TopBottomPanel::bottom("live-keyboard")
+                    .exact_height(keyboard)
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |_| {});
+            }
+        }
+        let mut footer = egui::Frame::side_top_panel(&ctx.style());
+        footer.inner_margin.bottom = footer.inner_margin.bottom.saturating_add(safe.bottom);
+        footer.inner_margin.left = footer.inner_margin.left.saturating_add(safe.left);
+        footer.inner_margin.right = footer.inner_margin.right.saturating_add(safe.right);
+        egui::TopBottomPanel::bottom("live-composer")
+            .frame(footer)
+            .show(ctx, |ui| {
+                talk_stage::stage_rule(ui);
                 ui.horizontal(|ui| {
                     let field = mote_client_core::native_text::singleline(
                         ui,
@@ -937,7 +1004,14 @@ impl LiveRuntime {
                         .push_id(("live-send", &selected), |ui| {
                             ui.add_enabled_ui(
                                 selected.is_some() && !composer.trim().is_empty(),
-                                |ui| ui.add_sized([96.0, 48.0], egui::Button::new("Send")),
+                                |ui| {
+                                    let color = ui.visuals().selection.stroke.color;
+                                    ui.add_sized(
+                                        [96.0, 48.0],
+                                        egui::Button::new(egui::RichText::new("Send").color(color))
+                                            .frame(false),
+                                    )
+                                },
                             )
                             .inner
                         })
@@ -956,39 +1030,53 @@ impl LiveRuntime {
                             && ui.input(|input| input.key_pressed(egui::Key::Enter)));
                     if send && !composer.trim().is_empty() {
                         if let Some(host) = &selected {
-                            self.send(
+                            if self.send(
                                 host,
                                 ClientFrame::Call {
                                     request_id: RequestId::new(format!("chat-{}", unique_id()))
                                         .expect("generated ID"),
                                     method: "turn".into(),
-                                    params: serde_json::json!({"thread":"main","message":composer}),
+                                    params: serde_json::json!({"thread":thread,"message":composer}),
                                 },
-                            );
-                            composer.clear();
+                            ) {
+                                composer.clear();
+                            }
                         }
                     }
                 });
             });
-        egui::CentralPanel::default().show(ctx, |ui| {
+        let mut body = egui::Frame::central_panel(&ctx.style());
+        body.inner_margin.left = body.inner_margin.left.saturating_add(safe.left);
+        body.inner_margin.right = body.inner_margin.right.saturating_add(safe.right);
+        egui::CentralPanel::default().frame(body).show(ctx, |ui| {
             let Some(host) = selected else {
+                TalkStage {
+                    voice: voice.state,
+                    line: &voice.notice,
+                    audio_source: None,
+                    transition_namespace: stage_id,
+                }.draw(ui);
                 return;
             };
             let Ok(state) = self.directory.state(&host) else {
                 return;
             };
             let online = state.connection() == &ConnectionState::Online;
-            let thread = state.selected_thread().unwrap_or("main");
+            let thread = thread.as_str();
             let messages = state
                 .threads()
                 .get(thread)
                 .map(|thread| thread.messages.clone())
                 .unwrap_or_default();
-            let surface = state
-                .surfaces()
-                .get(thread)
-                .and_then(|surfaces| surfaces.last_key_value())
-                .map(|(_, surface)| surface.clone());
+            let latest = |role| messages.iter().rev().find(|message| message.role == role);
+            let recent_user = latest(mote_protocol::MessageRole::User);
+            let prose = latest(mote_protocol::MessageRole::Assistant);
+            let result_sequence = surface.as_ref().map(|(surface, _)| surface.surface_seq);
+            let follows_result = |message: &mote_protocol::ChatMessage| {
+                message.id.parse::<i64>().ok() > result_sequence
+            };
+            let recent_diagnostic = latest(mote_protocol::MessageRole::System)
+                .filter(|message| follows_result(message));
             let snapshot_cursor = state.cursor().seq;
             let (mut approvals, mut terminal): (Vec<_>, Vec<_>) = state
                 .approval_states()
@@ -1009,19 +1097,29 @@ impl LiveRuntime {
                 .host(&host)
                 .map_or("Host", |paired| paired.name())
                 .to_owned();
-            let chat_height = ui.available_height() * 0.32;
-            egui::ScrollArea::vertical()
-                .id_salt(("live-chat", &host))
-                .max_height(chat_height)
-                .min_scrolled_height(chat_height)
-                .auto_shrink([true, false])
-                .show(ui, |ui| {
-                    for message in messages {
-                        let id =
-                            ui.make_persistent_id(("chat-message", &host, thread, &message.id));
-                        live_label(ui, id, format!("{:?}: {}", message.role, message.text));
-                    }
-                });
+            let mut history = messages.iter()
+                .filter(|message| Some(*message) != recent_user && Some(*message) != recent_diagnostic)
+                .peekable();
+            if history.peek().is_some() {
+                let history_header = ui.scope(|ui| {
+                    ui.spacing_mut().interact_size.y = 48.0;
+                    ui.collapsing("Conversation", |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt(("live-chat", &host))
+                            .max_height(96.0)
+                            .show(ui, |ui| {
+                                for message in history {
+                                    let id = ui.make_persistent_id(("chat-message", &host, thread, &message.id));
+                                    live_label(ui, id, format!("{:?}: {}", message.role, message.text));
+                                }
+                            });
+                    }).header_response
+                }).inner;
+                #[cfg(target_os = "ios")]
+                mote_client_core::native_accessibility::record(ui, history_header.id, mote_client_core::native_accessibility::Role::Button, "Conversation", None, &history_header);
+                #[cfg(not(target_os = "ios"))]
+                let _ = history_header;
+            }
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
@@ -1087,14 +1185,31 @@ impl LiveRuntime {
             mote_client_core::observation::scroll("approvals", ui.clip_rect(), &approval_area);
             #[cfg(not(test))]
             let _ = approval_area;
-            if let Some(surface) = surface {
-                let bytes = serde_json::to_vec(&surface.tree).unwrap_or_default();
-                match mote_ui::v1::validate(&bytes) {
-                    Ok(surface_tree) => {
+            live_label(
+                ui,
+                ui.make_persistent_id(("committed-cursor", &host)),
+                format!("Committed through {snapshot_cursor}"),
+            );
+            if let Some(message) = recent_user {
+                live_label(ui, ui.make_persistent_id(("chat-message", &host, thread, &message.id)), format!("User: {}", message.text));
+            }
+            if let Some(message) = recent_diagnostic {
+                talk_stage::prose(ui, "diagnostic", &message.text);
+            }
+            if let Some((surface, surface_tree)) = surface.filter(|_| stage.results()) {
+                if let Some(message) = prose.filter(|message| follows_result(message)) {
+                    talk_stage::prose(ui, "reply", &message.text);
+                }
+                match surface_tree {
+                    ResultTree::Legacy(tree) => {
+                        ui.add_enabled_ui(false, |ui| {
+                            mote_client_core::surface::draw_with_transition_namespace(ui, &tree, &mut Vec::new(), stage_id);
+                        });
+                    }
+                    ResultTree::Matrix(surface_tree) => {
                         let mut events = Vec::new();
                         ui.push_id((&host, &surface.thread, surface.surface_seq), |ui| {
                             ui.add_enabled_ui(online, |ui| {
-                                let transition_namespace = egui::Id::new(("live-surface-transition", &host, &surface.thread));
                                 #[cfg(all(target_os = "ios", target_abi = "sim"))]
                                 crate::probe::native::live_surface(ui, surface.surface_seq, &surface_tree,
                                     matches!(&surface_tree.root, mote_ui::v1::Node::Screen {children,..} if matches!(children.get(1),Some(mote_ui::v1::Node::Button {label,..}) if label == "Replacement")));
@@ -1102,10 +1217,10 @@ impl LiveRuntime {
                                     ui,
                                     &surface_tree,
                                     &mut events,
-                                    transition_namespace,
+                                    stage_id,
                                 );
                                 #[cfg(all(target_os = "ios", target_abi = "sim"))]
-                                crate::probe::native::live_surface_drawn(ui, &events, transition_namespace);
+                                crate::probe::native::live_surface_drawn(ui, &events, stage_id);
                             });
                         });
                         for event in events {
@@ -1147,21 +1262,26 @@ impl LiveRuntime {
                             );
                         }
                     }
-                    Err(_) => {
-                        live_label(
-                            ui,
-                            ui.make_persistent_id("incompatible-surface"),
-                            "This committed surface requires a compatible client".into(),
-                        );
+                }
+            } else {
+                let line = match voice.state {
+                    VoiceState::Off => prose.map_or("", |message| message.text.as_str()),
+                    VoiceState::Hearing => voice.notice.strip_prefix("Hearing: ").unwrap_or(&voice.notice),
+                    VoiceState::Speaking => voice.notice.strip_prefix("Speaking: ").unwrap_or(&voice.notice),
+                    _ => &voice.notice,
+                };
+                if voice.state != VoiceState::Off {
+                    if let Some(message) = prose {
+                        talk_stage::prose(ui, "reply", &message.text);
                     }
                 }
+                if let Some(action) = (TalkStage { voice: voice.state, line, audio_source: Some(&host_name), transition_namespace: stage_id }).draw(ui) {
+                    self.voice_action(action);
+                    ctx.request_repaint();
+                }
             }
-            live_label(
-                ui,
-                ui.make_persistent_id(("committed-cursor", &host)),
-                format!("Committed through {snapshot_cursor}"),
-            );
         });
+        ctx.data_mut(|data| data.insert_temp(stage_id, stage));
         pair_another
     }
 }

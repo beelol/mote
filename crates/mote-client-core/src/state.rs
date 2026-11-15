@@ -74,6 +74,7 @@ pub struct ChatState {
     session_id: String,
     next_local_id: u64,
     diagnostic_cursor: i64,
+    latest_prose_seq: Option<i64>,
     next_render_revision: u64,
 }
 
@@ -92,12 +93,17 @@ impl Default for ChatState {
             session_id: format!("{}-{nanos}-{counter}", std::process::id()),
             next_local_id: 0,
             diagnostic_cursor: 0,
+            latest_prose_seq: None,
             next_render_revision: 1,
         }
     }
 }
 
 impl ChatState {
+    pub fn latest_prose_seq(&self) -> Option<i64> {
+        self.latest_prose_seq
+    }
+
     pub fn fixture(state: crate::state::ChatStateFixture) -> Self {
         let mut chat = Self::default();
         let local_id = chat.push_optimistic_user("Native state fixture message".into());
@@ -231,6 +237,7 @@ impl ChatState {
                         return None;
                     }
                 }
+                self.latest_prose_seq = Some(ev.seq);
                 self.messages.push(Message {
                     local_id: None,
                     role: "assistant".into(),

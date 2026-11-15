@@ -4,6 +4,9 @@ use crate::observation::{observe, OBSERVATIONS};
 use mote_ui::v1::{Alignment, ButtonIntent, Distribution, Node, Surface, Wrapping};
 use std::collections::HashSet;
 
+const CONTROL_HEIGHT: f32 = 48.0;
+const BUTTON_HEIGHT: f32 = CONTROL_HEIGHT - 4.0;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Action {
@@ -110,7 +113,7 @@ fn discard_controls(ui: &egui::Ui, controls: impl IntoIterator<Item = egui::Id>)
         let widget = state.widget.unwrap_or(id);
         ui.data_mut(|data| {
             data.remove::<State>(id);
-            data.remove::<egui::Rect>(widget.with("current-hit"));
+            data.remove::<(u64, egui::Rect)>(widget.with("current-hit"));
             data.remove::<bool>(widget.with("current-hit-press"));
         });
         ui.memory_mut(|memory| {
@@ -174,7 +177,7 @@ fn measure(ui: &egui::Ui, node: &Node, width: f32) -> egui::Vec2 {
         Node::Text { value, .. } => label_size(ui, value, width),
         Node::Button { label, .. } | Node::Toggle { label, .. } => egui::vec2(
             (label_size(ui, label, f32::INFINITY).x + 32.0).max(48.0),
-            48.0,
+            CONTROL_HEIGHT,
         ),
         Node::Slider { .. } => egui::vec2(width.min(320.0), 48.0),
         Node::Select { label, .. } => egui::vec2(
@@ -827,7 +830,8 @@ impl Renderer<'_> {
         disabled: bool,
         intent: Option<ButtonIntent>,
     ) -> egui::Response {
-        let hit = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width().max(48.0), 48.0));
+        let hit =
+            egui::Rect::from_min_size(rect.min, egui::vec2(rect.width().max(48.0), CONTROL_HEIGHT));
         let mut response = ui
             .add_enabled_ui(!disabled, |ui| ui.interact(hit, id, egui::Sense::click()))
             .inner;
@@ -838,7 +842,13 @@ impl Renderer<'_> {
                 response.mark_changed();
             }
         }
-        let visual = hit.shrink2(egui::vec2(0.0, 6.0));
+        let outline_height = if toggle.is_some() {
+            36.0
+        } else {
+            BUTTON_HEIGHT
+        };
+        let visual =
+            egui::Rect::from_center_size(hit.center(), egui::vec2(hit.width(), outline_height));
         let color = if disabled {
             crate::theme::muted(ui.visuals().dark_mode)
         } else if intent.is_some() || response.has_focus() || response.hovered() {
@@ -850,7 +860,7 @@ impl Renderer<'_> {
             visual,
             0,
             egui::Stroke::new(
-                1.0,
+                1.0_f32,
                 if disabled || intent.is_some() || response.has_focus() || response.hovered() {
                     color
                 } else {
@@ -1007,12 +1017,16 @@ impl Renderer<'_> {
     }
 }
 
-fn current_hit_response(ui: &egui::Ui, response: &mut egui::Response) {
+pub(crate) fn current_hit_response(ui: &egui::Ui, response: &mut egui::Response) {
     let key = response.id.with("current-hit");
-    let previous = ui.data_mut(|data| data.get_temp::<egui::Rect>(key));
-    ui.data_mut(|data| data.insert_temp(key, response.rect));
+    let pass = ui.ctx().cumulative_pass_nr();
+    let previous = ui.data_mut(|data| {
+        let previous = data.get_temp::<(u64, egui::Rect)>(key);
+        data.insert_temp(key, (pass, response.rect));
+        previous.filter(|(last, _)| pass.saturating_sub(*last) <= 1).map(|(_, rect)| rect)
+    });
     let pending_key = response.id.with("current-hit-press");
-    let pending = ui
+    let pending = previous.is_some() && ui
         .data_mut(|data| data.get_temp::<bool>(pending_key))
         .unwrap_or(false);
     if previous == Some(response.rect) && !pending {

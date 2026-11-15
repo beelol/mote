@@ -711,9 +711,9 @@ pub(super) fn decide(
             "screen {{ text {} }}",
             serde_json::to_string(&mote_redact::redact(&summary)).map_err(internal)?
         );
-        match daemon.finalize_inferred_source(&record.thread_id, &source)? {
+        match daemon.finalize_inferred_source(&record.thread_id, &source, None)? {
             MatrixCandidateFinalization::Committed(_) => {}
-            MatrixCandidateFinalization::Rejected(_) => {
+            MatrixCandidateFinalization::Rejected(_) | MatrixCandidateFinalization::Superseded => {
                 return Err(internal("browser result failed Matrix validation"))
             }
         }

@@ -9,6 +9,7 @@ pub mod manifest;
 pub mod parser;
 pub mod resolve;
 pub mod stream;
+pub mod template;
 pub mod types;
 
 pub use ast::{Declaration, DeclarationKind, Surface};

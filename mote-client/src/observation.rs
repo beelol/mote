@@ -93,6 +93,8 @@ impl Default for ObservationHarness {
                 clock: crate::display_latency::InstantClock::shared(),
                 display_latency: Default::default(),
                 latency_report_path: None,
+                talk_stage: talk_stage::Selection::default(),
+                voice: crate::voice::VoiceRuntime::default(),
             },
             incoming,
             outgoing,
@@ -206,7 +208,7 @@ impl ObservationHarness {
     }
 
     pub fn tab_past_navigation(&mut self) {
-        for label in ["Chat", "Pipeline"] {
+        for label in ["Chat", "Pipeline", "Talk / Results"] {
             let output = self.key(egui::Key::Tab, false);
             assert!(output.platform_output.events.iter().any(|event| matches!(event,
                 egui::output::OutputEvent::FocusGained(info) if info.label.as_deref() == Some(label))),
